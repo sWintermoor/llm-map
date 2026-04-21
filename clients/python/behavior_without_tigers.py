@@ -1,13 +1,11 @@
 """
-grSim Python Behavior Client – Both Teams
-
 Setup:
     pip install protobuf
-    protoc -I src/proto --python_out=clients/python src/proto/*.proto
 
 Ports:
-    10020  grSim -> hier  (Vision, Multicast 224.5.23.2)
-    20011  hier -> grSim  (Bewegungsbefehle)
+    10020  grSim -> here  (Vision, Multicast 224.5.23.2)
+    20011  here -> grSim  (Commands)
+    10003  (Extern) GameController -> here
 """
 
 import math
@@ -32,7 +30,7 @@ CMD_PORT      = 20011
 VISION_IP     = "224.5.23.2"
 VISION_PORT   = 10020
 REFEREE_IP    = "224.5.23.1"
-REFEREE_PORT  = 11003  # 11003 for Sumatra inter GC and 10003 for standalone GC
+REFEREE_PORT  = 10003  # 11003 for Sumatra inter GC and 10003 for standalone GC
 
 KICK_SPEED = 5.0   # m/s
 KICK_DIST  = 120.0 # mm
@@ -84,27 +82,36 @@ def send_command(vx: float, vy: float, w: float, yellow: bool,
 # State – seperated for Blue and Yellow
 # ---------------------------------------------------------------------------
 
-# Startposition according to goal (robot_id -> (x, y)) in mm
-START_POSITIONS = {
+# Start positions after goal (robot_id -> (x, y)) in mm
+BLUE_START_POSITIONS = {
     0: (-500.0,    0.0),
     1: (-1500.0,   500.0),
     2: (-1500.0,  -500.0),
     3: (-500.0,   1000.0),
 }
 
+YELLOW_START_POSITIONS = {
+    0: (500.0,    0.0),
+    1: (1500.0,  -500.0),
+    2: (1500.0,   500.0),
+    3: (500.0,  -1000.0),
+}
+
 _state = {
-    "ball":          None,
-    "blue":          {},
-    "yellow":        {},
-    "field_length":  9000, # fallback value
-    "field_width":   6000, # fallback value
-    "phase":         "play",   # "play" | "return"
-    "gc_command":    "HALT",   # actual GameController-Order
+    "ball":           None,
+    "blue":           {},
+    "yellow":         {},
+    "field_length":   9000,
+    "field_width":    6000,
+    "blue_phase":     "play",
+    "yellow_phase":   "play",
+    "gc_command":     "HALT",
 }
 
 # GameController-orders where the robots are allowed to drive
-RUNNING_COMMANDS = {"FORCE_START", "NORMAL_START", "DIRECT_FREE_BLUE",
-                    "INDIRECT_FREE_BLUE", "BALL_PLACEMENT_BLUE"}
+RUNNING_COMMANDS = {"FORCE_START", "NORMAL_START",
+                    "DIRECT_FREE_BLUE", "INDIRECT_FREE_BLUE", "BALL_PLACEMENT_BLUE",
+                    "DIRECT_FREE_YELLOW", "INDIRECT_FREE_YELLOW", "BALL_PLACEMENT_YELLOW"}
 
 
 def update_state(frame):
@@ -139,11 +146,12 @@ def check_goal():
     if ball is None:
         return
     half = _state["field_length"] / 2
-    if abs(ball.x) > half and _state["phase"] == "play":
+    if abs(ball.x) > half and _state["blue_phase"] == "play":
         team = "Blue" if ball.x > 0 else "Yellow"
         print(f"Goal for {team}! Ball will be put back.")
         replace_ball(0.0, 0.0)
-        _state["phase"] = "return"
+        _state["blue_phase"] = "return"
+        _state["yellow_phase"] = "return"
 
 
 def move_to_position(robot, target_x: float, target_y: float):
@@ -167,8 +175,9 @@ def move_to_position(robot, target_x: float, target_y: float):
 
 def all_at_start(team_key: str) -> bool:
     """True when every robot of the team reaches their start position."""
+    positions = BLUE_START_POSITIONS if team_key == "blue" else YELLOW_START_POSITIONS
     for robot_id, robot in _state[team_key].items():
-        tx, ty = START_POSITIONS.get(robot_id, (0.0, 0.0))
+        tx, ty = positions.get(robot_id, (0.0, 0.0))
         if math.hypot(robot.x - tx, robot.y - ty) > 80.0:
             return False
     return True
@@ -255,7 +264,7 @@ def main():
     print(f"Vision:  {VISION_IP}:{VISION_PORT}")
     print(f"Referee: {REFEREE_IP}:{REFEREE_PORT}")
     print(f"Befehle: {GRSIM_IP}:{CMD_PORT}")
-    print("Strg+C zum Beenden\n")
+    print("Strg+C for ending\n")
     frame_count = 0
 
 
@@ -297,25 +306,39 @@ def main():
                       f"Ball={f'({ball.x:.0f},{ball.y:.0f})' if ball else 'n/a'} | "
                       f"Blue#0={f'({b.x:.0f},{b.y:.0f})' if b else 'n/a'}")
 
-            # When HALT: immediate stop
+            # When HALT: immediate stop both teams
             if _state["gc_command"] == "HALT":
                 send_command(0.0, 0.0, 0.0, yellow=False, robot_id=0)
+                send_command(0.0, 0.0, 0.0, yellow=True,  robot_id=0)
                 continue
 
             # Only drive when GC allows it
             if _state["gc_command"] not in RUNNING_COMMANDS:
                 continue
 
-            if _state["phase"] == "return":
-                tx, ty = START_POSITIONS.get(0, (0.0, 0.0))
+            # Blue
+            if _state["blue_phase"] == "return":
+                tx, ty = BLUE_START_POSITIONS.get(0, (0.0, 0.0))
                 vx, vy, w, kick = move_to_position(_state["blue"].get(0), tx, ty)
                 send_command(vx, vy, w, yellow=False, kick=kick, robot_id=0)
                 if all_at_start("blue"):
-                    print("Startposition erreicht – Spiel geht weiter.")
-                    _state["phase"] = "play"
+                    print("Blue back at start.")
+                    _state["blue_phase"] = "play"
             else:
                 vx, vy, w, kick = decide_blue(robot_id=0)
                 send_command(vx, vy, w, yellow=False, kick=kick, robot_id=0)
+
+            # Yellow
+            if _state["yellow_phase"] == "return":
+                tx, ty = YELLOW_START_POSITIONS.get(0, (0.0, 0.0))
+                vx, vy, w, kick = move_to_position(_state["yellow"].get(0), tx, ty)
+                send_command(vx, vy, w, yellow=True, kick=kick, robot_id=0)
+                if all_at_start("yellow"):
+                    print("Yellow back at start.")
+                    _state["yellow_phase"] = "play"
+            else:
+                vx, vy, w, kick = decide_yellow(robot_id=0)
+                send_command(vx, vy, w, yellow=True, kick=kick, robot_id=0)
 
     except KeyboardInterrupt:
         print("\nBeendet.")

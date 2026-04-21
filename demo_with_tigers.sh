@@ -31,7 +31,7 @@ sleep 5
 
 # 3. Start Python Behavior (Blue)
 echo "[3/3] Start Python Behavior (Blue)..."
-"$PYTHON_VERSION_PATH" "$PYTHON_PATH/behavior.py" &
+"$PYTHON_VERSION_PATH" "$PYTHON_PATH/behavior_with_tigers.py" &
 BEHAVIOR_PID=$!
 
 echo ""
